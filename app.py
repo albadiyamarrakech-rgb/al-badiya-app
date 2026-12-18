@@ -1404,6 +1404,116 @@ elif menu == "Report Annuale":
 
         st.dataframe(tab2, width="stretch", hide_index=True)
 
+# ====================================================
+# SEZIONE DRILL-DOWN MENSILE (ANDAMENTO PER ANNO)
+# ====================================================
+        st.markdown("---")
+        st.subheader("🔎 Drill-Down Mensile per Anno")
+
+        anni_disponibili = sorted([int(y) for y in report["year"].unique()], reverse=True)
+        anno_selezionato = st.selectbox(
+            "Seleziona l'anno per esplorare l'andamento mese per mese:",
+            options=anni_disponibili,
+            index=0
+        )
+
+        # Filtra prenotazioni dell'anno scelto
+        df_b_year = df_b[df_b["year"] == anno_selezionato].copy()
+        df_b_year["month_num"] = pd.to_datetime(df_b_year["check_in"], errors="coerce").dt.month
+
+        b_monthly = df_b_year.groupby("month_num").agg(
+            num_prenotazioni=("id", "count"),
+            num_notti=("nights", "sum"),
+            gross_price=("gross_price", "sum"),
+            commissioni=("commission", "sum"),
+            pulizie=("cleaning_fee", "sum")
+        ).reset_index()
+
+        # Filtra spese (bills) dell'anno scelto
+        if not df_exp.empty:
+            df_exp_year = df_exp.copy()
+            if "year" in df_exp_year.columns and df_exp_year["year"].notna().any():
+                df_exp_year["year"] = pd.to_numeric(df_exp_year["year"], errors="coerce")
+            elif "month" in df_exp_year.columns:
+                df_exp_year["year"] = pd.to_datetime(df_exp_year["month"], errors="coerce").dt.year
+
+            df_exp_year = df_exp_year[df_exp_year["year"] == anno_selezionato].copy()
+
+            if "month" in df_exp_year.columns:
+                df_exp_year["month_num"] = pd.to_datetime(df_exp_year["month"], errors="coerce").dt.month
+            elif "date" in df_exp_year.columns:
+                df_exp_year["month_num"] = pd.to_datetime(df_exp_year["date"], errors="coerce").dt.month
+            else:
+                df_exp_year["month_num"] = np.nan
+
+            bill_col = "total_bills" if "total_bills" in df_exp_year.columns else ("amount" if "amount" in df_exp_year.columns else None)
+            if bill_col:
+                df_exp_year[bill_col] = pd.to_numeric(df_exp_year[bill_col], errors="coerce").fillna(0.0)
+                exp_monthly = df_exp_year.dropna(subset=["month_num"]).groupby("month_num")[bill_col].sum().reset_index()
+                exp_monthly["month_num"] = exp_monthly["month_num"].astype(int)
+                exp_monthly = exp_monthly.rename(columns={bill_col: "total_bills"})
+            else:
+                exp_monthly = pd.DataFrame(columns=["month_num", "total_bills"])
+        else:
+            exp_monthly = pd.DataFrame(columns=["month_num", "total_bills"])
+
+        # Crea struttura fissa con tutti i 12 mesi (1-12)
+        mesi_nomi = {
+            1: "Gennaio", 2: "Febbraio", 3: "Marzo", 4: "Aprile",
+            5: "Maggio", 6: "Giugno", 7: "Luglio", 8: "Agosto",
+            9: "Settembre", 10: "Ottobre", 11: "Novembre", 12: "Dicembre"
+        }
+        base_months = pd.DataFrame({"month_num": list(range(1, 13))})
+        monthly = base_months.merge(b_monthly, on="month_num", how="left").merge(exp_monthly, on="month_num", how="left").fillna(0.0)
+
+        monthly["Mese"] = monthly["month_num"].map(mesi_nomi)
+        monthly["num_prenotazioni"] = monthly["num_prenotazioni"].astype(int)
+        monthly["num_notti"] = monthly["num_notti"].astype(int)
+        monthly["total_costs"] = monthly["commissioni"] + monthly["pulizie"] + monthly["total_bills"]
+        monthly["net_profit"] = monthly["gross_price"] - monthly["total_costs"]
+        monthly["adr"] = np.where(monthly["num_notti"] > 0, monthly["gross_price"] / monthly["num_notti"], 0.0)
+
+        # KPI sintetici dell'anno selezionato
+        mk1, mk2, mk3, mk4 = st.columns(4)
+        mk1.metric(f"Gross {anno_selezionato}", f"€ {monthly['gross_price'].sum():,.2f}")
+        mk2.metric(f"Total Costs {anno_selezionato}", f"€ {monthly['total_costs'].sum():,.2f}")
+        mk3.metric(f"Net Profit {anno_selezionato}", f"€ {monthly['net_profit'].sum():,.2f}")
+        tot_notti_anno = monthly["num_notti"].sum()
+        adr_anno = (monthly["gross_price"].sum() / tot_notti_anno) if tot_notti_anno > 0 else 0.0
+        mk4.metric("ADR Medio", f"€ {adr_anno:,.2f}")
+
+        # Grafico andamento mensile (Gross vs Net Profit vs Total Costs)
+        chart_df = monthly[["Mese", "gross_price", "total_costs", "net_profit"]].rename(columns={
+            "gross_price": "Gross Price (€)",
+            "total_costs": "Total Costs (€)",
+            "net_profit": "Net Profit (€)"
+        }).set_index("Mese")
+        st.bar_chart(chart_df)
+
+        # Tabella dettagliata mensile
+        tab_monthly = monthly[[
+            "Mese", "num_prenotazioni", "num_notti", "adr",
+            "gross_price", "commissioni", "pulizie", "total_bills",
+            "total_costs", "net_profit"
+        ]].copy()
+
+        for c in ["adr", "gross_price", "commissioni", "pulizie", "total_bills", "total_costs", "net_profit"]:
+            tab_monthly[c] = tab_monthly[c].apply(lambda x: f"€ {x:,.2f}")
+
+        tab_monthly = tab_monthly.rename(columns={
+            "num_prenotazioni": "Prenotazioni",
+            "num_notti": "Notti",
+            "adr": "ADR (€)",
+            "gross_price": "Gross (€)",
+            "commissioni": "Comm. (€)",
+            "pulizie": "Pulizie (€)",
+            "total_bills": "Bills (€)",
+            "total_costs": "Total Costs (€)",
+            "net_profit": "Net Profit (€)"
+        })
+
+        st.dataframe(tab_monthly, width="stretch", hide_index=True)
+
 # ----------------------------------------------------
 # SEZIONE: CHECK-IN RICEVUTI (ALLOGGIATI WEB)
 # ----------------------------------------------------

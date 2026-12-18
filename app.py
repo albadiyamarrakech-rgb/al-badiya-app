@@ -1152,6 +1152,18 @@ elif menu == "Registro Spese":
     st.markdown("---")
     st.subheader("Storico Spese Mensile (Modifica Rapida / Sovrascrivi)")
     df_exp = load_bills()
+    df_b = load_bookings()
+
+    if not df_exp.empty:
+        # Calcolo dinamico delle notti reali per mese dalla tabella bookings
+        if not df_b.empty and "check_in" in df_b.columns and "nights" in df_b.columns:
+            df_b_tmp = df_b.copy()
+            df_b_tmp["year_month"] = pd.to_datetime(df_b_tmp["check_in"], errors="coerce").dt.to_period("M")
+            df_b_tmp["nights"] = pd.to_numeric(df_b_tmp["nights"], errors="coerce").fillna(0)
+            nights_by_month = df_b_tmp.groupby("year_month")["nights"].sum().to_dict()
+
+            df_exp["year_month"] = pd.to_datetime(df_exp["month"], errors="coerce").dt.to_period("M")
+            df_exp["nights"] = df_exp["year_month"].map(nights_by_month).fillna(0).astype(int)
     if not df_exp.empty:
         cols_order = [c for c in ["id", "year", "month", "nights", "electricity", "water", "internet", "extra", "total_bills", "notes"] if c in df_exp.columns]
         df_exp_edit = df_exp[cols_order].copy()

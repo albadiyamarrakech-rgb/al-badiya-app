@@ -834,26 +834,41 @@ if menu == "Bookings":
     df_b = load_bookings()
     df_exp = load_bills()
 
-    # Assicurati che le colonne di calcolo siano numeriche
+    # Assicurati che tutte le colonne finanziarie delle prenotazioni siano numeriche
     if not df_b.empty:
-        for c in ["gross_price", "net_price"]:
+        for c in ["gross_price", "commission", "cleaning_fee", "net_price"]:
             if c in df_b.columns:
                 df_b[c] = pd.to_numeric(df_b[c], errors="coerce").fillna(0.0)
+            else:
+                df_b[c] = 0.0
 
+    # 1. Total Gross
+    total_gross = df_b["gross_price"].sum() if not df_b.empty else 0.0
+
+    # 2. Total Costs (Commissioni + Pulizie + Total Bills)
+    tot_comm = df_b["commission"].sum() if not df_b.empty else 0.0
+    tot_clean = df_b["cleaning_fee"].sum() if not df_b.empty else 0.0
+
+    tot_bills = 0.0
     if not df_exp.empty:
-        if "amount" in df_exp.columns:
-            df_exp["amount"] = pd.to_numeric(df_exp["amount"], errors="coerce").fillna(0.0)
+        for col_spesa in ["total_bills", "amount"]:
+            if col_spesa in df_exp.columns:
+                tot_bills += pd.to_numeric(df_exp[col_spesa], errors="coerce").fillna(0.0).sum()
 
-    total_revenue = df_b["gross_price"].sum() if not df_b.empty and "gross_price" in df_b.columns else 0.0
-    total_net = df_b["net_price"].sum() if not df_b.empty and "net_price" in df_b.columns else total_revenue
-    total_bills = df_exp["amount"].sum() if not df_exp.empty and "amount" in df_exp.columns else 0.0
-    net_margin = total_net - total_bills
+    total_costs = tot_comm + tot_clean + tot_bills
+
+    # 3. Profitto (Total Gross - Total Costs)
+    profit = total_gross - total_costs
+    profit_pct = (profit / total_gross * 100) if total_gross > 0 else 0.0
 
     col1, col2, col3 = st.columns(3)
-    col1.metric("Ricavi Lordi (Gross)", f"€ {total_revenue:,.2f}")
-    col2.metric("Spese Operative", f"€ {total_bills:,.2f}")
-    margin_pct = (net_margin / total_revenue * 100) if total_revenue > 0 else 0.0
-    col3.metric("Margine Netto Reale", f"€ {net_margin:,.2f}", delta=f"{margin_pct:.1f}%")
+    col1.metric("Total Gross", f"€ {total_gross:,.2f}")
+    col2.metric(
+        "Total Costs",
+        f"€ {total_costs:,.2f}",
+        help=f"Commissioni: € {tot_comm:,.2f} | Pulizie: € {tot_clean:,.2f} | Bills: € {tot_bills:,.2f}"
+    )
+    col3.metric("Profitto", f"€ {profit:,.2f}", delta=f"{profit_pct:.1f}%")
 
     st.markdown("---")
     st.subheader("Tabella Prenotazioni Registrate")
@@ -1090,16 +1105,19 @@ elif menu == "Registro Spese":
 
             btn_bill = st.form_submit_button("Salva Spesa")
             if btn_bill:
-                # Struttura adattata per accogliere i DB generici se utilizzati
                 bill_data = {
-                    "category": bill_type,
-                    "date": bill_date.isoformat(),
-                    "amount": float(amount),
+                    "year": bill_date.year,
+                    "month": bill_date.strftime("%Y-%m-01"),
+                    "electricity": float(amount) if bill_type == "Elettricità" else 0.0,
+                    "water": float(amount) if bill_type == "Acqua" else 0.0,
+                    "internet": float(amount) if bill_type == "Internet" else 0.0,
+                    "extra": float(amount) if bill_type not in ["Elettricità", "Acqua", "Internet"] else 0.0,
+                    "total_bills": float(amount),
                     "notes": notes
                 }
                 try:
                     supabase.table("bills").insert(bill_data).execute()
-                    st.success("Spesa registrata!")
+                    st.success("Spesa registrata correttamente!")
                     st.rerun()
                 except Exception as e:
                     st.error(f"Errore: {e}")
@@ -1153,7 +1171,7 @@ elif menu == "Report Annuale":
         df_b = df_b.dropna(subset=["year"])
         df_b["year"] = df_b["year"].astype(int)
 
-        for col in ["nights", "gross_price", "net_price", "commission", "cleaning_fee"]:
+        for col in ["nights", "gross_price", "commission", "cleaning_fee"]:
             if col in df_b.columns:
                 df_b[col] = pd.to_numeric(df_b[col], errors="coerce").fillna(0.0)
             else:
@@ -1163,7 +1181,6 @@ elif menu == "Report Annuale":
             num_prenotazioni=("id", "count"),
             num_notti=("nights", "sum"),
             gross_price=("gross_price", "sum"),
-            net_price=("net_price", "sum"),
             commissioni=("commission", "sum"),
             pulizie=("cleaning_fee", "sum")
         ).reset_index()
@@ -1197,17 +1214,19 @@ elif menu == "Report Annuale":
         report = report.sort_values(by="year", ascending=True)
         report["year"] = report["year"].astype(int).astype(str)
 
+        # Calcolo pulito: Total Costs = Commissioni + Pulizie + Total Bills
+        # Net Profit = Gross Price - Total Costs
         report["total_costs"] = report["commissioni"] + report["pulizie"] + report["total_bills"]
-        report["net_profit"] = report["net_price"] - report["total_costs"]
+        report["net_profit"] = report["gross_price"] - report["total_costs"]
 
         # ====================================================
-        # TABELLA 1: RIEPILOGO ANNUALE (SENZA .style / jinja2)
+        # TABELLA 1: RIEPILOGO ANNUALE (SENZA NET PRICE INTERMEDIO)
         # ====================================================
         st.subheader("Riepilogo Annuale")
 
         tab1 = report[[
             "year", "num_prenotazioni", "num_notti",
-            "gross_price", "net_price", "total_costs", "net_profit"
+            "gross_price", "total_costs", "net_profit"
         ]].copy()
 
         tot_net_profit = tab1["net_profit"].sum()
@@ -1221,7 +1240,6 @@ elif menu == "Report Annuale":
             "num_prenotazioni": tab1["num_prenotazioni"].sum(),
             "num_notti": tab1["num_notti"].sum(),
             "gross_price": tab1["gross_price"].sum(),
-            "net_price": tab1["net_price"].sum(),
             "total_costs": tab1["total_costs"].sum(),
             "net_profit": tot_net_profit,
             "kpi_pct": 100.0 if tot_net_profit != 0 else 0.0
@@ -1257,7 +1275,6 @@ elif menu == "Report Annuale":
                 f'<td style="text-align:right; padding:8px;">{row["num_prenotazioni"]}</td>'
                 f'<td style="text-align:right; padding:8px;">{row["num_notti"]}</td>'
                 f'<td style="text-align:right; padding:8px;">€ {row["gross_price"]:,.2f}</td>'
-                f'<td style="text-align:right; padding:8px;">€ {row["net_price"]:,.2f}</td>'
                 f'<td style="text-align:right; padding:8px;">€ {row["total_costs"]:,.2f}</td>'
                 f'<td style="text-align:right; padding:8px;">€ {row["net_profit"]:,.2f}</td>'
                 f'<td style="text-align:right; padding:8px; {kpi_style}">{row["kpi_pct"]:.0f}%</td>'
@@ -1272,7 +1289,6 @@ elif menu == "Report Annuale":
             '<th style="padding:8px;">Numero Prenotazioni</th>'
             '<th style="padding:8px;">Numero Notti</th>'
             '<th style="padding:8px;">Gross Price (€)</th>'
-            '<th style="padding:8px;">Net Price (€)</th>'
             '<th style="padding:8px;">Total Costs (€)</th>'
             '<th style="padding:8px;">Net Profit (€)</th>'
             '<th style="padding:8px;">KPI %</th>'
@@ -1309,7 +1325,7 @@ elif menu == "Report Annuale":
             "total_bills": "Total Bills (€)"
         })
 
-        st.dataframe(tab2, use_container_width=True, hide_index=True)
+        st.dataframe(tab2, width="stretch", hide_index=True)
 
 # ----------------------------------------------------
 # SEZIONE: CHECK-IN RICEVUTI (ALLOGGIATI WEB)

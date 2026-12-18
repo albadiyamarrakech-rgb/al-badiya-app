@@ -1150,29 +1150,69 @@ elif menu == "Registro Spese":
                     st.error(f"Errore: {e}")
 
     st.markdown("---")
-    st.subheader("Storico Spese Mensile")
+    st.subheader("Storico Spese Mensile (Modifica Rapida / Sovrascrivi)")
     df_exp = load_bills()
     if not df_exp.empty:
-        # Mostra solo le colonne pulite nell'ordine giusto
         cols_order = [c for c in ["id", "year", "month", "nights", "electricity", "water", "internet", "extra", "total_bills", "notes"] if c in df_exp.columns]
-        df_exp_display = df_exp[cols_order].copy()
+        df_exp_edit = df_exp[cols_order].copy()
 
-        if "month" in df_exp_display.columns:
-            df_exp_display["month"] = pd.to_datetime(df_exp_display["month"], errors="coerce").dt.date
-            df_exp_display = df_exp_display.sort_values(by="month", ascending=False)
+        if "month" in df_exp_edit.columns:
+            df_exp_edit["month"] = pd.to_datetime(df_exp_edit["month"], errors="coerce").dt.date
+            df_exp_edit = df_exp_edit.sort_values(by="month", ascending=False).reset_index(drop=True)
 
-        rename_exp = {
-            "id": "ID", "year": "Year", "month": "Month", "nights": "Nights",
-            "electricity": "Electricity (€)", "water": "Water (€)",
-            "internet": "Internet (€)", "extra": "Extra (€)",
-            "total_bills": "Total Bills (€)", "notes": "Notes"
-        }
         for col in ["electricity", "water", "internet", "extra", "total_bills"]:
-            if col in df_exp_display.columns:
-                df_exp_display[col] = pd.to_numeric(df_exp_display[col], errors="coerce").fillna(0.0).apply(lambda x: f"{x:.2f}")
+            if col in df_exp_edit.columns:
+                df_exp_edit[col] = pd.to_numeric(df_exp_edit[col], errors="coerce").fillna(0.0)
 
-        df_exp_display = df_exp_display.rename(columns=rename_exp)
-        st.dataframe(df_exp_display, use_container_width=True, hide_index=True)
+        edited_bills = st.data_editor(
+            df_exp_edit,
+            use_container_width=True,
+            hide_index=True,
+            key="bills_editor",
+            column_config={
+                "id": st.column_config.NumberColumn("ID", disabled=True),
+                "year": st.column_config.NumberColumn("Year", disabled=True),
+                "month": st.column_config.DateColumn("Month", disabled=True),
+                "nights": st.column_config.NumberColumn("Nights", disabled=True),
+                "electricity": st.column_config.NumberColumn("Electricity (€)", format="%.2f €", min_value=0.0),
+                "water": st.column_config.NumberColumn("Water (€)", format="%.2f €", min_value=0.0),
+                "internet": st.column_config.NumberColumn("Internet (€)", format="%.2f €", min_value=0.0),
+                "extra": st.column_config.NumberColumn("Extra (€)", format="%.2f €", min_value=0.0),
+                "total_bills": st.column_config.NumberColumn("Total Bills (€)", format="%.2f €", disabled=True),
+                "notes": st.column_config.TextColumn("Notes")
+            }
+        )
+
+        if st.button("🔄 Salva Modifiche Tabella Spese"):
+            changes = st.session_state.bills_editor["edited_rows"]
+            if changes:
+                try:
+                    for row_idx, updates in changes.items():
+                        bill_id = int(df_exp_edit.iloc[row_idx]["id"])
+                        row_attuale = df_exp_edit.iloc[row_idx]
+
+                        new_elec = float(updates.get("electricity", row_attuale.get("electricity", 0.0)))
+                        new_water = float(updates.get("water", row_attuale.get("water", 0.0)))
+                        new_net = float(updates.get("internet", row_attuale.get("internet", 0.0)))
+                        new_extra = float(updates.get("extra", row_attuale.get("extra", 0.0)))
+                        new_notes = str(updates.get("notes", row_attuale.get("notes", "") or ""))
+                        new_total = new_elec + new_water + new_net + new_extra
+
+                        supabase.table("bills").update({
+                            "electricity": new_elec,
+                            "water": new_water,
+                            "internet": new_net,
+                            "extra": new_extra,
+                            "total_bills": new_total,
+                            "notes": new_notes
+                        }).eq("id", bill_id).execute()
+
+                    st.success("✅ Modifiche salvate e Total Bills ricalcolato!")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Errore nel salvataggio: {e}")
+            else:
+                st.info("Nessuna modifica rilevata nella tabella.")
     else:
         st.info("Nessuna spesa presente.")
 

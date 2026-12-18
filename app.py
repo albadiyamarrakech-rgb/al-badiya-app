@@ -1088,65 +1088,90 @@ elif menu == "Nuova Prenotazione":
         st.info("Nessuna prenotazione presente.")
 
 # ----------------------------------------------------
-# SEZIONE 3: REGISTRO SPESE
+# SEZIONE 3: REGISTRO SPESE (UNA RIGA PER MESE)
 # ----------------------------------------------------
 elif menu == "Registro Spese":
-    st.title("⚡ Spese Operative (€)")
-    
-    with st.expander("➕ Registra Nuova Spesa"):
-        with st.form("bill_form", clear_on_submit=True):
-            col1, col2 = st.columns(2)
-            bill_type = col1.selectbox("Categoria Spesa", ["Elettricità", "Acqua", "Internet", "Manutenzione", "Forniture", "Pulizie", "Altro"])
-            bill_date = col2.date_input("Data Spesa", value=date.today())
+    st.title("⚡ Spese Operative Mensili (€)")
 
-            col3, col4 = st.columns(2)
-            amount = col3.number_input("Importo (€)", min_value=0.0, step=5.0, value=30.0)
-            notes = col4.text_input("Note")
+    with st.expander("➕ Inserisci o Aggiorna Spese del Mese", expanded=True):
+        with st.form("bill_form"):
+            c_m1, c_m2 = st.columns(2)
+            sel_year = c_m1.number_input("Anno", min_value=2023, max_value=2030, value=date.today().year, step=1)
+            sel_month = c_m2.selectbox("Mese", list(range(1, 13)), index=date.today().month - 1)
 
-            btn_bill = st.form_submit_button("Salva Spesa")
+            c1, c2, c3, c4 = st.columns(4)
+            elec = c1.number_input("Elettricità (€)", min_value=0.0, step=1.0, value=0.0)
+            water = c2.number_input("Acqua (€)", min_value=0.0, step=1.0, value=0.0)
+            internet = c3.number_input("Internet (€)", min_value=0.0, step=1.0, value=0.0)
+            extra = c4.number_input("Extra (€)", min_value=0.0, step=1.0, value=0.0)
+
+            notes = st.text_input("Note (opzionale)")
+            btn_bill = st.form_submit_button("💾 Salva Spese del Mese")
+
             if btn_bill:
-                bill_data = {
-                    "year": bill_date.year,
-                    "month": bill_date.strftime("%Y-%m-01"),
-                    "electricity": float(amount) if bill_type == "Elettricità" else 0.0,
-                    "water": float(amount) if bill_type == "Acqua" else 0.0,
-                    "internet": float(amount) if bill_type == "Internet" else 0.0,
-                    "extra": float(amount) if bill_type not in ["Elettricità", "Acqua", "Internet"] else 0.0,
-                    "total_bills": float(amount),
-                    "notes": notes
-                }
+                month_str = f"{int(sel_year)}-{int(sel_month):02d}-01"
                 try:
-                    supabase.table("bills").insert(bill_data).execute()
-                    st.success("Spesa registrata correttamente!")
+                    # Controlla se esiste già una riga per quel mese
+                    existing = supabase.table("bills").select("*").eq("month", month_str).execute()
+                    if existing.data:
+                        row = existing.data[0]
+                        row_id = row["id"]
+                        new_elec = float(row.get("electricity") or 0.0) + float(elec)
+                        new_water = float(row.get("water") or 0.0) + float(water)
+                        new_net = float(row.get("internet") or 0.0) + float(internet)
+                        new_extra = float(row.get("extra") or 0.0) + float(extra)
+                        new_total = new_elec + new_water + new_net + new_extra
+                        new_notes = notes if notes.strip() else (row.get("notes") or "")
+
+                        supabase.table("bills").update({
+                            "electricity": new_elec,
+                            "water": new_water,
+                            "internet": new_net,
+                            "extra": new_extra,
+                            "total_bills": new_total,
+                            "notes": new_notes
+                        }).eq("id", row_id).execute()
+                        st.success(f"Spese aggiunte e sommate alla riga esistente di {month_str}!")
+                    else:
+                        new_total = float(elec) + float(water) + float(internet) + float(extra)
+                        supabase.table("bills").insert({
+                            "year": int(sel_year),
+                            "month": month_str,
+                            "electricity": float(elec),
+                            "water": float(water),
+                            "internet": float(internet),
+                            "extra": float(extra),
+                            "total_bills": new_total,
+                            "notes": notes
+                        }).execute()
+                        st.success(f"Nuova riga mensile creata per {month_str}!")
                     st.rerun()
                 except Exception as e:
                     st.error(f"Errore: {e}")
 
     st.markdown("---")
-    st.subheader("Storico Spese")
+    st.subheader("Storico Spese Mensile")
     df_exp = load_bills()
     if not df_exp.empty:
-        cols_exp = [c for c in df_exp.columns if c != "created_at" and not c.startswith("_")]
-        df_exp_display = df_exp[cols_exp].copy()
-        
-        # Capitalizza la prima lettera di ogni colonna
-        rename_exp = {col: col.capitalize() for col in df_exp_display.columns}
-        
-        # Aggiunge il simbolo € e forza a 2 decimali per le colonne note come finanziarie
-        fin_cols = ['electricity', 'water', 'internet', 'extra', 'total_bills', 'amount', 'category']
-        for col in fin_cols:
-            if col in df_exp_display.columns and pd.api.types.is_numeric_dtype(df_exp_display[col]):
-                 rename_exp[col] = f"{col.capitalize()} (€)"
-                 df_exp_display[col] = pd.to_numeric(df_exp_display[col], errors='coerce').apply(lambda x: f"{x:.2f}" if pd.notnull(x) else "0.00")
-                 
+        # Mostra solo le colonne pulite nell'ordine giusto
+        cols_order = [c for c in ["id", "year", "month", "nights", "electricity", "water", "internet", "extra", "total_bills", "notes"] if c in df_exp.columns]
+        df_exp_display = df_exp[cols_order].copy()
+
+        if "month" in df_exp_display.columns:
+            df_exp_display["month"] = pd.to_datetime(df_exp_display["month"], errors="coerce").dt.date
+            df_exp_display = df_exp_display.sort_values(by="month", ascending=False)
+
+        rename_exp = {
+            "id": "ID", "year": "Year", "month": "Month", "nights": "Nights",
+            "electricity": "Electricity (€)", "water": "Water (€)",
+            "internet": "Internet (€)", "extra": "Extra (€)",
+            "total_bills": "Total Bills (€)", "notes": "Notes"
+        }
+        for col in ["electricity", "water", "internet", "extra", "total_bills"]:
+            if col in df_exp_display.columns:
+                df_exp_display[col] = pd.to_numeric(df_exp_display[col], errors="coerce").fillna(0.0).apply(lambda x: f"{x:.2f}")
+
         df_exp_display = df_exp_display.rename(columns=rename_exp)
-        
-        if "Month" in df_exp_display.columns:
-            try:
-                df_exp_display["Month"] = pd.to_datetime(df_exp_display["Month"]).dt.date
-            except:
-                pass
-                
         st.dataframe(df_exp_display, use_container_width=True, hide_index=True)
     else:
         st.info("Nessuna spesa presente.")
